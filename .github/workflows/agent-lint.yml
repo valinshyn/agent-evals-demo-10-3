@@ -1,22 +1,16 @@
 # Layer 0: static lint of the agent configuration. Zero tokens, seconds, BLOCKING.
-# Required status check on main (branch protection), so a PR that breaks an agent's
-# contract cannot be merged. Runs only when the configuration or the evals change.
+# agent-config-lint is a required status check on main (branch protection).
+#
+# The paths filter lives inside the job, not in `on.pull_request.paths`: a required check
+# whose workflow is filtered out never reports, so a PR that does not touch the config
+# would wait for it forever (seen on PR #3). The job always runs, and lints only when the
+# configuration or the evals changed; otherwise it passes at once.
 name: agent-lint
 
 on:
   pull_request:
-    paths:
-      - '.claude/**'
-      - 'eval/**'
-      - 'promptfoo/**'
-      - 'CLAUDE.md'
   push:
     branches: [main]
-    paths:
-      - '.claude/**'
-      - 'eval/**'
-      - 'promptfoo/**'
-      - 'CLAUDE.md'
 
 permissions:
   contents: read
@@ -28,5 +22,22 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Did the agent configuration change? (paths filter)
+        id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          changed=$(git diff --name-only "$BASE" HEAD 2>/dev/null || git ls-files)
+          if printf '%s\n' "$changed" | grep -Eq '^(\.claude/|eval/|promptfoo/|CLAUDE\.md$|\.github/workflows/agent-lint\.yml$)'; then
+            echo "config=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No change under .claude/, eval/, promptfoo/ or CLAUDE.md: lint skipped."
+            echo "config=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Lint .claude/agents against the contract (eval/lint.py)
+        if: steps.paths.outputs.config == 'true'
         run: python3 eval/lint.py
