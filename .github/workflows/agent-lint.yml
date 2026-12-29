@@ -1,0 +1,32 @@
+# Layer 0: static lint of the agent configuration. Zero tokens, seconds, BLOCKING.
+# Required status check on main (branch protection), so a PR that breaks an agent's
+# contract cannot be merged. Runs only when the configuration or the evals change.
+name: agent-lint
+
+on:
+  pull_request:
+    paths:
+      - '.claude/**'
+      - 'eval/**'
+      - 'promptfoo/**'
+      - 'CLAUDE.md'
+  push:
+    branches: [main]
+    paths:
+      - '.claude/**'
+      - 'eval/**'
+      - 'promptfoo/**'
+      - 'CLAUDE.md'
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: agent-config-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint .claude/agents against the contract (eval/lint.py)
+        run: python3 eval/lint.py

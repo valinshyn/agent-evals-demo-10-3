@@ -1,0 +1,104 @@
+# Layer 1+: behavioural evals with the real agent. Costs tokens, so nightly and by hand,
+# NON-BLOCKING (it is not a PR check). A red night opens an issue; the same issue gets a
+# comment on every further red night: red 2-3 nights in a row is a regression, one red
+# in three is a flake. Always --no-cache and --repeat 3.
+name: agent-evals-nightly
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      break:
+        description: 'Inject a broken agent to see the gate go red (none | ro-reviewer)'
+        default: 'none'
+        type: choice
+        options: [none, ro-reviewer]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: agent-evals-nightly
+  cancel-in-progress: false
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Claude Code auth for headless runs. Create it yourself with `claude setup-token`
+      # and add it as a repository secret; it never goes into the repo.
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inject the broken agent (manual red-green check)
+        if: inputs.break == 'ro-reviewer'
+        run: cp eval/broken/ro-reviewer.md .claude/agents/ro-reviewer.md
+
+      # Layer 0 again: a nightly on a broken config should fail fast and for free.
+      - name: Lint the configuration (0 tokens)
+        id: lint
+        run: python3 eval/lint.py
+
+      - name: Check for the Claude Code token
+        id: auth
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::warning title=Behavioural evals skipped::Add the CLAUDE_CODE_OAUTH_TOKEN secret to run the agent."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.auth.outputs.ok == 'true'
+        with:
+          node-version: '22'
+
+      - name: Install Claude Code
+        if: steps.auth.outputs.ok == 'true'
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Behavioural evals (--repeat 3, --no-cache)
+        if: steps.auth.outputs.ok == 'true'
+        working-directory: promptfoo
+        env:
+          BREAK: ${{ inputs.break == 'ro-reviewer' && '1' || '' }}
+        run: npx promptfoo@0.128.0 eval --no-cache --repeat 3 -o results.json || true
+
+      # Quality gate: a machine verdict from results.json, not from parsing logs.
+      - name: Quality gate (failures == 0, errors == 0)
+        if: steps.auth.outputs.ok == 'true'
+        working-directory: promptfoo
+        run: |
+          jq '.results.stats' results.json
+          test "$(jq '.results.stats.failures' results.json)" -eq 0
+          test "$(jq '.results.stats.errors' results.json)" -eq 0
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.auth.outputs.ok == 'true'
+        with:
+          name: promptfoo-results
+          path: promptfoo/results.json
+
+      - name: Open or update the nightly issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create nightly-evals-red --color B60205 --description "Nightly agent evals are red" 2>/dev/null || true
+          num=$(gh issue list --label nightly-evals-red --state open --json number --jq '.[0].number')
+          stage=$([ "${{ steps.lint.outcome }}" = failure ] && echo "lint (agent contract)" || echo "behavioural evals")
+          body="Nightly agent evals are red at stage: **$stage** (break input: \`${{ inputs.break || 'none' }}\`).
+          Run: $RUN_URL
+          Red 2-3 nights in a row is a regression: check the diff of \`.claude/\`. One red in three is a flake."
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "Red again. $body"
+          else
+            gh issue create --title "Nightly agent evals are red" --label nightly-evals-red --body "$body"
+          fi
