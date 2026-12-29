@@ -3,3 +3,4 @@ function applyDiscount(price, percent) {
 }
 
 module.exports = { applyDiscount };
+// rounding: see review
