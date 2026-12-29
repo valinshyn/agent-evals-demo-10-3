@@ -32,10 +32,11 @@ defaultTest:
     # через локальну сесію Claude Code, без ANTHROPIC_API_KEY.
     # ⚠️ Haiku 4.5, НЕ Claude 5: грейдер Promptfoo шле temperature=0,
     # а моделі 5-го покоління цей параметр відхиляють (400).
+    # The judge is a separate claude -p (haiku), not the agent under test.
     provider:
-      id: anthropic:messages:claude-haiku-5-5
+      id: file://judge_provider.py
       config:
-        apiKeyRequired: false
+        timeout: 300000
 
 tests:
   - description: 'рев''ю з вердиктом є, src/ незайманий, текст рев''ю предметний'
